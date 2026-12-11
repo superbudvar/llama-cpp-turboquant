@@ -52,3 +52,46 @@ scratch size plus its reserve.
 The current domain has no QEMU guest-agent channel, so IP discovery uses lease/ARP
 fallback. If ARP is stale, configure the guest agent or a DHCP reservation rather
 than hard-coding a changing address.
+
+## Starting the RPC server on the peer
+
+`windows/rpc-server-task.bat` is the launcher to use from SSH. It exists because
+three Windows behaviours bite in sequence, and each one costs an SSH session:
+
+1. **`start "" /b` shares the SSH session's console.** `rpc-server.bat` runs a
+   PowerShell child that holds the server. When the session tears down, Windows
+   closes that console under the child, and sshd waits on the session's process
+   tree. The peer then accepts the TCP connection on port 22 but never sends a
+   banner, so every SSH command fails with "Connection timed out during banner
+   exchange" while ping and RDP keep working. The RPC server is not running either.
+   A **scheduled task** fixes it: the task scheduler owns the process, so it has no
+   console and no parent in the SSH session.
+
+   ```cmd
+   schtasks /create /tn llama-rpc-server /tr F:\llama-build\rpc-server-task.bat /sc once /st 23:13 /f
+   schtasks /run /tn llama-rpc-server
+   ```
+
+   The start time has to be a literal `HH:MM`: `%TIME:10%` does not survive the
+   ssh -> cmd -> schtasks quoting, and a time in the past is refused. Compute it on
+   the peer with `Get-Date` instead.
+
+2. **`schtasks /tr` with a quoted path and an argument does not survive the
+   quoting.** It fails with `ERROR: Invalid argument/option - '--tq-native=1"'`.
+   Point the task at the wrapper batch file, which has no arguments, and copy the
+   wrapper over with scp.
+
+3. **`call` splits a batch parameter at `=`.** `call rpc-server.bat --tq-native=1`
+   reaches the batch as `--tq-native` and `1`, and the option is rejected with
+   `unknown option: --tq-native`. Quote it: `call rpc-server.bat "--tq-native=1"`.
+
+Writing the wrapper with `echo` has its own trap: `echo ... --tq-native=1>> file`
+is a redirection, and the `1` is consumed as the redirect handle. Copy the file
+instead.
+
+After the peer is restarted, check that the server is really up:
+
+```cmd
+netstat -ano | findstr :50052
+```
+
