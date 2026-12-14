@@ -933,7 +933,10 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
     // (--moe-cache) keeps the experts in host memory and dispatches the hits to the
     // GPU, the llama-layer cache (--moe-cache-mib) copies the experts into a device
     // buffer. Requesting both is an error, the explicit one wins over the default.
-    if (params.moe_cache.mode_explicit && params.moe_cache_size > 0) {
+    // An explicit backend-cache "off" is compatible with the llama-layer cache.
+    if (params.moe_cache.mode_explicit &&
+        params.moe_cache.mode != COMMON_MOE_CACHE_MODE_OFF &&
+        params.moe_cache_size > 0) {
         throw std::invalid_argument("error: --moe-cache and --moe-cache-mib are mutually exclusive, pick one\n");
     }
     if (params.moe_cache_size > 0) {

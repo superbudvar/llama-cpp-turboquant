@@ -351,6 +351,17 @@ static void test(void) {
         assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), synth_params, LLAMA_EXAMPLE_SERVER));
     }
 
+    {
+        common_params cache_off_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "--moe-cache", "off", "--moe-cache-mib", "5120"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), cache_off_params, LLAMA_EXAMPLE_COMMON));
+        assert(cache_off_params.moe_cache_size == 5120ULL*1024*1024);
+
+        common_params cache_on_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "--moe-cache", "on", "--moe-cache-mib", "5120"};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), cache_on_params, LLAMA_EXAMPLE_COMMON));
+    }
+
     argv = {"binary_name", "-lm", "none"};
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
     assert(params.load_mode == LLAMA_LOAD_MODE_NONE);
