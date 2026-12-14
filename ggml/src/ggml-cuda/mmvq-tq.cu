@@ -77,7 +77,7 @@ static constexpr float TQ4_CENTROID_I8_RESCALE = 2.733f / 127.0f;
 // TQ3_1S: kvalues_tq3[i] = round(TQ3_CENTROIDS[i] * 127 / 1.996684), so the rescale is 1.996684 / 127.
 static constexpr float TQ3_CENTROID_I8_RESCALE = 1.996684f / 127.0f;
 
-// TQ decode path: int8 dp4a on NVIDIA, CDNA, RDNA2 and RDNA3.0, scalar float elsewhere.
+// TQ decode path: int8 dp4a on NVIDIA, CDNA, RDNA2, RDNA3.0 and RDNA4, scalar float elsewhere.
 // TQ3_1S takes dp4a on HIP only. GGML_TQ_DP4A=1/0 forces either path.
 static bool tq_use_dp4a(int cc, ggml_type type) {
     if (type != GGML_TYPE_TQ4_1S && type != GGML_TYPE_TQ3_1S && type != GGML_TYPE_TQ3_4S) {
@@ -96,7 +96,8 @@ static bool tq_use_dp4a(int cc, ggml_type type) {
         return false;
     }
     return !GGML_CUDA_CC_IS_AMD(cc) || GGML_CUDA_CC_IS_CDNA(cc) ||
-           GGML_CUDA_CC_IS_RDNA2(cc) || GGML_CUDA_CC_IS_RDNA3_0(cc);
+           GGML_CUDA_CC_IS_RDNA2(cc) || GGML_CUDA_CC_IS_RDNA3_0(cc) ||
+           GGML_CUDA_CC_IS_RDNA4(cc);
 }
 
 // Register-based centroid lookup: maps 4 qs bytes (1 uint32) to 2 packed 4× centroid_i8 for dp4a.
