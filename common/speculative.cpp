@@ -3428,6 +3428,10 @@ common_speculative_init_result::common_speculative_init_result(
 
     if (spec_mtp) {
         cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+
+        // the MoE cache is only used by the target context
+        cparams.moe_cache_size = 0;
+        cparams.moe_cache_mode = LLAMA_MOE_CACHE_MODE_OFF;
     }
 
     // the draft context holds as many tokens per sequence as the target context
