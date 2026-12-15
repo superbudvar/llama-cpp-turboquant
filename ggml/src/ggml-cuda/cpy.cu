@@ -196,6 +196,20 @@ static __device__ void cpy_blck_tq3_1s_f32(const char * cxi, char * cdsti) {
     }
 }
 
+// TQ3_4S: 4 sub-blocks of 32 in one 128-value super-block. dequantize_tq3_4s
+// takes the super-block index, so the loop walks it sub-block by sub-block.
+static __device__ void cpy_blck_tq3_4s_f32(const char * cxi, char * cdsti) {
+    float * cdstf = (float *)(cdsti);
+
+#pragma unroll
+    for (int j = 0; j < QK_TQ3_4S; j += 2) {
+        float2 dq;
+        dequantize_tq3_4s(cxi, 0, j, dq);
+        *(cdstf + j) = dq.x;
+        *(cdstf + j + 1) = dq.y;
+    }
+}
+
 template<dequantize_kernel_t dequant, int qk>
 static __device__ void cpy_blck_q_f32(const char * cxi, char * cdsti) {
     float * cdstf = (float *)(cdsti);
@@ -396,6 +410,7 @@ GGML_CPY_TURBO_F32_LAUNCHER(turbo3_0, QK_TURBO3)
 GGML_CPY_TURBO_F32_LAUNCHER(turbo2_0, QK_TURBO2)
 GGML_CPY_TURBO_F32_LAUNCHER(tq4_1s,    QK_TQ4_1S)
 GGML_CPY_TURBO_F32_LAUNCHER(tq3_1s,    QK_TQ3_0)
+GGML_CPY_TURBO_F32_LAUNCHER(tq3_4s,    QK_TQ3_4S)
 
 static void ggml_cpy_f32_q4_0_cuda(
     const char * cx, char * cdst, const int64_t ne,
@@ -688,6 +703,9 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
     } else if (src0->type == GGML_TYPE_TQ3_1S && src1->type == GGML_TYPE_F32) {
         ggml_cpy_tq3_1s_f32_cuda
+                (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
+    } else if (src0->type == GGML_TYPE_TQ3_4S && src1->type == GGML_TYPE_F32) {
+        ggml_cpy_tq3_4s_f32_cuda
                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
     } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_Q4_0) {
         ggml_cpy_f32_q4_0_cuda
