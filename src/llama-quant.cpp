@@ -3888,6 +3888,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
                 // process rows across all experts in one pass to keep all threads busy
                 new_size = 0;
+                // progress for a large tensor: the rows are processed in slabs and the
+                // biggest tensor of a qwen4exp model (the n-gram table, 12 GiB) would
+                // otherwise be a silent wait
+                const bool report_progress = tensor_size > (1ULL << 30);
                 for (int64_t ir = 0; ir < nrows_total; ir += nrows_slab) {
                     const int64_t nrows_cur = std::min(nrows_slab, nrows_total - ir);
 
@@ -3927,6 +3931,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
                         fout.write((const char *) work.data(), size_cur);
                         new_size += size_cur;
+                    }
+
+                    if (report_progress) {
+                        const int64_t done = ir + nrows_cur;
+                        LLAMA_LOG_INFO("    %3d%% (%lld/%lld rows)\n",
+                            (int) (100*done/nrows_total), (long long) done, (long long) nrows_total);
                     }
                 }
                 LLAMA_LOG_INFO("size = %.2f MiB -> %.2f MiB\n", tensor_size/1024.0/1024.0, new_size/1024.0/1024.0);
