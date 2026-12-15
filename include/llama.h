@@ -478,6 +478,8 @@ extern "C" {
         enum llama_ftype ftype;                                     // quantize to this llama_ftype
         enum ggml_type output_tensor_type;                          // output tensor type
         enum ggml_type token_embedding_type;                        // token embeddings tensor type
+        enum ggml_type ple_tensor_type;                             // n-gram/PLE lookup table type (per_layer_token_embd)
+        enum ggml_type mtp_tensor_type;                             // embedded MTP head type (the nextn block)
         bool allow_requantize;                                      // allow quantizing non-f32/f16 tensors
         bool quantize_output_tensor;                                // quantize output.weight
         bool only_copy;                                             // only copy tensors - ftype, allow_requantize and quantize_output_tensor are ignored

@@ -59,6 +59,8 @@ Options:
 * `--exclude-weights tensor_name` use importance matrix for the tensors **not** specified (include/exclude cannot be mixed)
 * `--output-tensor-type` use a specific quant type for the output.weight tensor
 * `--token-embedding-type` use a specific quant type for the token embeddings tensor
+* `--ple-type` use a specific quant type for the n-gram/PLE lookup table (`per_layer_token_embd`). The table is a third of a qwen4exp model and it is the model's input path, so it gets its own flag; without it the table follows `--token-embedding-type`
+* `--mtp-type` use a specific quant type for the embedded MTP head (the `nextn` block). The MTP head is the draft's weights, so its type decides the draft's acceptance, not the model's
 * `--keep-split` generate the quantized model in the same shards as the input file instead of a single quantized file
 * `--dry-run` simulate the quantization process
 * `--max-buffer-size MiB` cap the amount of tensor rows kept in memory while quantizing one tensor (default: 8192). Lower it to quantize models with very large tensors on a machine with little RAM
@@ -72,7 +74,9 @@ Advanced options:
 * `--state-file` file name to store or load the bpw/size scores. If left unspecified it defaults to `<model name>-<hash>.bpw_state`; progress is automatically preserved upon interruptions (SIGTERM or Ctrl-C) allowing execution of the same command to resume the process
 * `--target-exclude` comma-separated list of quant types (names or ordinals) that automatic quant type selection must ignore; for use with `--target-bpw`/`--target-size`. May be specified multiple times. A state checkpoint is not written while this option is active
 
-When using `--target-bpw` or `--target-size`, any tensors specified by `--tensor-type`, `--token-embedding-type`, or `--output-tensor-type` retain their defined types, with their total size counted toward the overall target. Quantization will fail if the budget allocated to these tensors leaves insufficient capacity for the remainder of the model.
+When using `--target-bpw` or `--target-size`, any tensors specified by `--tensor-type`, `--token-embedding-type`, `--ple-type`, `--mtp-type`, or `--output-tensor-type` retain their defined types, with their total size counted toward the overall target. Quantization will fail if the budget allocated to these tensors leaves insufficient capacity for the remainder of the model.
+
+A model with an n-gram/PLE table or an embedded MTP head gets a warning when the matching flag (`--ple-type`, `--mtp-type`) was not given, naming the type the tensor got. The table is large enough and the MTP head sensitive enough that letting them follow the general rules silently is the wrong default.
 
 ## (Optional) Convert the multimodal components
 

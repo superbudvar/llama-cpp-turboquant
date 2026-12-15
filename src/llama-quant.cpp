@@ -110,6 +110,22 @@ static bool tensor_name_match_token_embd(const char * tensor_name) {
            std::strcmp(tensor_name, "per_layer_token_embd.weight") == 0;
 }
 
+// the n-gram/PLE lookup table: one tensor, [head_dim, n_rows], gathered a few rows
+// per token. It is a third of the model and it is not the token embedding, so it
+// gets its own flag (--ple-type) and its own warning.
+static bool tensor_name_match_ple_table(const char * tensor_name) {
+    return std::strcmp(tensor_name, "per_layer_token_embd.weight") == 0;
+}
+
+// the embedded MTP head: the nextn block(s) that predict the next tokens. They
+// are the draft's weights, so their type is the draft's quality, not the
+// model's - hence their own flag (--mtp-type).
+static bool tensor_name_match_mtp_head(const std::string & tensor_name) {
+    static const std::regex pattern(R"(^blk\.(\d+)\.nextn\.)");
+    std::smatch match;
+    return std::regex_search(tensor_name, match, pattern);
+}
+
 static bool tensor_name_match_output_weight(const char * tensor_name) {
     return std::strcmp(tensor_name, "output.weight") == 0;
 }
@@ -853,6 +869,21 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type 
 }
 
 // determine the ggml_type that this tensor should be quantized to
+// the type the user named for the whole class of this tensor: --ple-type for the
+// n-gram/PLE table, --mtp-type for the embedded MTP head. They are manual
+// overrides like --tensor-type: they bypass the floors and the category logic.
+static ggml_type tensor_class_type_override(
+        const llama_model_quantize_params * params,
+        const std::string & name) {
+    if (params->ple_tensor_type != GGML_TYPE_COUNT && tensor_name_match_ple_table(name.c_str())) {
+        return params->ple_tensor_type;
+    }
+    if (params->mtp_tensor_type != GGML_TYPE_COUNT && tensor_name_match_mtp_head(name)) {
+        return params->mtp_tensor_type;
+    }
+    return GGML_TYPE_COUNT;
+}
+
 static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
     const llama_model_quantize_params * params,
     const ggml_tensor * tensor,
@@ -863,8 +894,10 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
     if (!tensor_allows_quantization(params, qs.model.arch, tensor)) { return tensor->type; }
     if (params->token_embedding_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_TOKEN_EMBD) {
         // per_layer_token_embd follows --token-embedding-type by default, but it is a large
-        // separate table, so let an explicit --tensor-type name it
-        const bool named = std::strcmp(tensor->name, "per_layer_token_embd.weight") == 0 && tensor_type_override_for(qs, tensor->name) != GGML_TYPE_COUNT;
+        // separate table, so let an explicit --tensor-type or --ple-type name it
+        const bool named = tensor_name_match_ple_table(tensor->name) &&
+                (tensor_type_override_for(qs, tensor->name) != GGML_TYPE_COUNT ||
+                 params->ple_tensor_type != GGML_TYPE_COUNT);
         if (!named) { return params->token_embedding_type; }
     }
     if (params->output_tensor_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_OUTPUT) { return params->output_tensor_type; }
@@ -874,7 +907,10 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
     // get more optimal quantization type based on the tensor shape, layer, etc.
     if (ggml_is_quantized(default_type)) {
         // if the user provided tensor types, use those
-        const ggml_type manual_type = tensor_type_override_for(qs, tensor->name);
+        ggml_type manual_type = tensor_type_override_for(qs, tensor->name);
+        if (manual_type == GGML_TYPE_COUNT) {
+            manual_type = tensor_class_type_override(params, tensor->name);
+        }
         const bool manual = manual_type != GGML_TYPE_COUNT;
         if (manual && manual_type != new_type) {
             LLAMA_LOG_WARN("%s: %-36s - applying manual override: %s -> %s\n",
@@ -3500,6 +3536,15 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     // flag for --dry-run
     bool will_require_imatrix = false;
 
+    // the n-gram/PLE table and the embedded MTP head are decisions of their own:
+    // they are large enough (the table) or sensitive enough (the head) that
+    // letting them follow the general rules silently is the wrong default.
+    // Remember what they got, so the warning can name it.
+    ggml_type ple_type = GGML_TYPE_COUNT;
+    size_t    ple_bytes = 0;
+    std::string mtp_name;
+    ggml_type mtp_type = GGML_TYPE_COUNT;
+
     // preliminary iteration over all weights
     for (size_t i = 0; i < tensors.size(); ++i) {
         const auto * it = tensors[i];
@@ -3518,6 +3563,15 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             metadata[i].target_type = tensor_type_fallback(qs, tensor, GGML_TYPE_Q4_0);
             LLAMA_LOG_INFO("%s: unused tensor (%s shares an earlier layer's kv cache) - converting to %s\n",
                 __func__, metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type));
+        }
+
+        if (tensor_name_match_ple_table(tensor->name)) {
+            ple_type  = metadata[i].target_type;
+            ple_bytes = ggml_nbytes(tensor);
+        } else if (mtp_name.empty() && tensor_name_match_mtp_head(metadata[i].name)) {
+            const size_t dot = metadata[i].name.find(".nextn.");
+            mtp_name = metadata[i].name.substr(0, dot + strlen(".nextn"));   // "blk.N.nextn"
+            mtp_type = metadata[i].target_type;
         }
 
         if (metadata[i].target_type != tensor->type && ggml_needs_scale(metadata[i].target_type)) {
@@ -3540,6 +3594,26 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 throw std::runtime_error("this quantization requires an imatrix!");
             }
         }
+    }
+
+    // the n-gram/PLE table and the embedded MTP head are decisions of their own:
+    // the table is a third of the model and it is the model's input path, the
+    // MTP head is the draft's weights and it decides the draft's acceptance.
+    // Say so when the user did not name a type for them.
+    if (params->ple_tensor_type == GGML_TYPE_COUNT && ple_type != GGML_TYPE_COUNT) {
+        LLAMA_LOG_WARN(
+            "\n%s: the model has an n-gram/PLE lookup table (per_layer_token_embd.weight, %.2f GiB) "
+            "and --ple-type was not given: it is quantized as %s.\n"
+            "     The table is gathered a few rows per token, so it is the model's input path, not the\n"
+            "     token embedding's. Name it with --ple-type if %s is not the type you want.\n",
+            __func__, ple_bytes/1024.0/1024.0/1024.0, ggml_type_name(ple_type), ggml_type_name(ple_type));
+    }
+    if (params->mtp_tensor_type == GGML_TYPE_COUNT && mtp_type != GGML_TYPE_COUNT) {
+        LLAMA_LOG_WARN(
+            "\n%s: the model has an embedded MTP head (%s.*) and --mtp-type was not given: it is quantized as %s.\n"
+            "     The MTP head is the draft's weights, so its type decides the draft's acceptance, not the\n"
+            "     model's. Name it with --mtp-type if %s is not the type you want.\n",
+            __func__, mtp_name.c_str(), ggml_type_name(mtp_type), ggml_type_name(mtp_type));
     }
 
     // report missing imatrix coverage early
@@ -3627,8 +3701,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 if (!metadata[i].allows_quantization) { continue; }
                 const char * name = ggml_get_name(tensors[i]->tensor);
                 ggml_type locked = tensor_type_override_for(qs, name);
+                if (locked == GGML_TYPE_COUNT) {
+                    locked = tensor_class_type_override(params, name);
+                }
                 if (metadata[i].category == TENSOR_CATEGORY_TOKEN_EMBD) {
-                    const bool named = locked != GGML_TYPE_COUNT && std::strcmp(name, "per_layer_token_embd.weight") == 0;
+                    const bool named = locked != GGML_TYPE_COUNT && tensor_name_match_ple_table(name);
                     if (params->token_embedding_type < GGML_TYPE_COUNT && !named) {
                         locked = params->token_embedding_type;
                     } else if (locked == GGML_TYPE_COUNT && qs.has_tied_embeddings && params->output_tensor_type < GGML_TYPE_COUNT) {
@@ -3890,6 +3967,8 @@ llama_model_quantize_params llama_model_quantize_default_params() {
         /*.ftype                       =*/ LLAMA_FTYPE_MOSTLY_Q8_0,
         /*.output_tensor_type          =*/ GGML_TYPE_COUNT,
         /*.token_embedding_type        =*/ GGML_TYPE_COUNT,
+        /*.ple_tensor_type             =*/ GGML_TYPE_COUNT,
+        /*.mtp_tensor_type             =*/ GGML_TYPE_COUNT,
         /*.allow_requantize            =*/ false,
         /*.quantize_output_tensor      =*/ true,
         /*.only_copy                   =*/ false,

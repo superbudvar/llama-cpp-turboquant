@@ -150,6 +150,13 @@ static void usage(const char * executable) {
     printf("                                      use this ggml_type for the output.weight tensor\n");
     printf("  --token-embedding-type ggml_type\n");
     printf("                                      use this ggml_type for the token embeddings tensor\n");
+    printf("  --ple-type ggml_type\n");
+    printf("                                      use this ggml_type for the n-gram/PLE lookup table (per_layer_token_embd)\n");
+    printf("                                      the table is a third of a qwen4exp model and it is the model's input path,\n");
+    printf("                                      so name it explicitly; without this flag it follows --token-embedding-type\n");
+    printf("  --mtp-type ggml_type\n");
+    printf("                                      use this ggml_type for the embedded MTP head (the nextn block)\n");
+    printf("                                      the MTP head is the draft's weights, so its type decides the draft's acceptance\n");
     printf("  --tensor-type tensor_name=ggml_type\n");
     printf("                                      quantize this tensor to this ggml_type\n");
     printf("                                      this is an advanced option to selectively quantize tensors; may be specified multiple times.\n");
@@ -645,6 +652,24 @@ int llama_quantize(int argc, char ** argv) {
             if (arg_idx < argc-1) {
                 params.token_embedding_type = parse_ggml_type(argv[++arg_idx]);
                 if (params.token_embedding_type == GGML_TYPE_COUNT) {
+                    usage(argv[0]);
+                }
+            } else {
+                usage(argv[0]);
+            }
+        } else if (strcmp(argv[arg_idx], "--ple-type") == 0) {
+            if (arg_idx < argc-1) {
+                params.ple_tensor_type = parse_ggml_type(argv[++arg_idx]);
+                if (params.ple_tensor_type == GGML_TYPE_COUNT) {
+                    usage(argv[0]);
+                }
+            } else {
+                usage(argv[0]);
+            }
+        } else if (strcmp(argv[arg_idx], "--mtp-type") == 0) {
+            if (arg_idx < argc-1) {
+                params.mtp_tensor_type = parse_ggml_type(argv[++arg_idx]);
+                if (params.mtp_tensor_type == GGML_TYPE_COUNT) {
                     usage(argv[0]);
                 }
             } else {
