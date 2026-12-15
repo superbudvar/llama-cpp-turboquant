@@ -754,6 +754,44 @@ struct llama_mmap::impl {
         }
 
         mapped_fragments.emplace_back(0, file->size());
+
+        // The WILLNEED above is a hint: the readahead is asynchronous and the kernel may
+        // not have finished it when the first request arrives. For a model whose host-side
+        // working set is close to the page cache size (a MoE whose experts are mmap'd and
+        // streamed through a GPU cache), that leaves the first decode reading gigabytes
+        // from the disk. Read the non-lazy ranges synchronously so the RAM tier is in
+        // place before the model is used. The lazy ranges are skipped: they are the ones
+        // the caller asked to keep out of the cache.
+        if (prefetch > 0 && !lazy_ranges.empty()) {
+            const char * env = getenv("LLAMA_MMAP_PRELOAD");
+            const bool preload = env == nullptr || *env == '\0' || atoi(env) != 0;
+            if (preload) {
+                preload_ranges(file, ranges_complement(lazy_ranges, std::min(file->size(), prefetch)));
+            }
+        }
+    }
+
+    // read a byte range into the page cache, synchronously
+    static void preload_ranges(struct llama_file * file, const llama_mmap::ranges & ranges) {
+        const size_t page_size = sysconf(_SC_PAGESIZE);
+        std::vector<char> buf(page_size);
+
+        size_t total = 0;
+        for (const auto & range : ranges) {
+            size_t off = range.first;
+            const size_t end = range.second;
+            while (off < end) {
+                file->seek(off, SEEK_SET);
+                const size_t want = std::min(page_size, end - off);
+                file->read_raw(buf.data(), want);
+                off += want;
+                total += want;
+            }
+        }
+
+        if (total > 0) {
+            LLAMA_LOG_INFO("%s: preloaded %.2f GiB into the page cache\n", __func__, total/1024.0/1024.0/1024.0);
+        }
     }
 
     static void align_range(size_t * first, size_t * last, size_t page_size) {
