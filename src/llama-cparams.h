@@ -1,6 +1,6 @@
 #pragma once
 
-#include "llama.h"
+#include "llama-ext.h"
 
 #include <cstdint>
 #include <vector>
@@ -67,7 +67,7 @@ struct llama_cparams {
 
     uint32_t kv_stream_arena_mib;
 
-    std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+    std::vector<enum llama_layer_input> embeddings_layer_inp; // [n_layer()] which tensor to extract for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
 

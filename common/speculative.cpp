@@ -1128,9 +1128,29 @@ protected:
             }
         }
 
-        // turn on extraction of the target layers' input embeddings
-        for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
-            llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
+        // turn on extraction of the target layers' input embeddings. the source is the one the
+        // draft was trained on: the RadixArk Qwen4-35B-A3B DFlash2 head reads the mixed
+        // attention input, not the residual stream mean.
+        {
+            const llama_model * model_dft = llama_get_model(ctx_dft);
+
+            char feature_source[32];
+            const bool declared = llama_model_meta_val_str(model_dft, "dflash.target.feature_source",
+                    feature_source, sizeof(feature_source)) >= 0;
+            auto source = LLAMA_LAYER_INPUT_DEFAULT;
+            if (declared) {
+                if (std::strcmp(feature_source, "attn_mix") == 0) {
+                    source = LLAMA_LAYER_INPUT_ATTN_MIX;
+                } else if (std::strcmp(feature_source, "mean") != 0) {
+                    throw std::runtime_error(std::string("unsupported dflash.target.feature_source: ") + feature_source);
+                }
+            } else if (llama_model_dflash_variant(model_dft) == LLAMA_DFLASH_VARIANT_DFLASH2) {
+                source = llama_model_dflash2_default_layer_input(llama_get_model(ctx_tgt));
+            }
+            llama_set_dflash_layer_inputs(ctx_tgt, model_dft, source);
+            const char * fallback_name = source == LLAMA_LAYER_INPUT_ATTN_MIX ? "attn_mix" : "default";
+            LOG_INF("%s: DFlash target layer input = %s (%s)\n", __func__, declared ? feature_source : fallback_name,
+                    declared ? "draft GGUF" : "checkpoint fallback");
         }
 
         // the device buffer keeps layers in ascending id order, the fc input expects target_layer_ids order
@@ -3428,11 +3448,13 @@ common_speculative_init_result::common_speculative_init_result(
 
     if (spec_mtp) {
         cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
-
-        // the MoE cache is only used by the target context
-        cparams.moe_cache_size = 0;
-        cparams.moe_cache_mode = LLAMA_MOE_CACHE_MODE_OFF;
     }
+
+    // the MoE cache is only used by the target context. A separate draft model
+    // is usually not a MoE model at all (the DFlash2 head is dense), and the
+    // cache refuses to be built for one.
+    cparams.moe_cache_size = 0;
+    cparams.moe_cache_mode = LLAMA_MOE_CACHE_MODE_OFF;
 
     // the draft context holds as many tokens per sequence as the target context
     cparams.n_ctx = llama_n_ctx(ctx_tgt);
