@@ -109,14 +109,7 @@ ggml_type llama_kv_cache_resolve_stream_type_k(
         ggml_type type_k, ggml_type type_v) {
     const bool k_is_turbo = (type_k == GGML_TYPE_TURBO3_0 || type_k == GGML_TYPE_TURBO4_0 || type_k == GGML_TYPE_TURBO2_0 ||
                              type_k == GGML_TYPE_TURBO5_0 || type_k == GGML_TYPE_TURBO6_0);
-    // The MLA test has to use the model's hparams, not the cache's: a sparse-attention
-    // indexer cache fakes the MLA layout so it stores no V tensor, and that fake made
-    // this function skip the upgrade. The indexer is MQA with one key head serving
-    // every query head (16:1 on qwen4exp), which is the case the rule exists for, and
-    // its K cache is read with GET_ROWS, which the CPU backend cannot do for the turbo
-    // types: a turbo K there aborted the run instead of degrading.
-    const bool is_mla = model.hparams.is_mla() || model.arch == LLM_ARCH_DEEPSEEK4;
-    if (!k_is_turbo || is_mla) {
+    if (!k_is_turbo || hparams.is_mla()) {
         return type_k;
     }
     const uint32_t n_head    = hparams.n_head(0);
@@ -126,7 +119,9 @@ ggml_type llama_kv_cache_resolve_stream_type_k(
     const char * env = getenv("TURBO_AUTO_ASYMMETRIC");
     const bool disabled = (env && env[0] == '0');
 
-    if (!disabled && gqa_ratio >= 6 && type_k == type_v) {
+    const bool is_mla = hparams.is_mla() || model.arch == LLM_ARCH_DEEPSEEK4;
+
+    if (!disabled && !is_mla && gqa_ratio >= 6 && type_k == type_v) {
         return GGML_TYPE_Q8_0;
     }
     return type_k;
