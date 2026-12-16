@@ -125,6 +125,64 @@ A green run means the cases that ran passed, not that your change was exercised.
 - Watch for `not supported [backend]` lines and `0/0 tests passed`.
 - `SET_ROWS_TQ4_1S` runs on CPU only: TQ4_1S is a weight type, and the CUDA/HIP `SET_ROWS` support list does not include it. Filter it with `-b CPU`. The turbo KV types (`SET_ROWS_TURBO3/4/5/6`) run on both CPU and CUDA/HIP.
 
+### Reference deployments: the fork on community qwen4 quants
+
+The fork's own TQ4_1S build is not the only way to run qwen4 on it. Two
+community conversions from PolyStrata (ISTA-DASLab's and Unsloth's Dynamic
+GGUF lines, `simplexai-labs/PolyStrata`) run on the same card and are the
+better reference deployments, because they show the fork's cache and draft
+machinery working on weights it did not produce:
+
+| model | file | size | experts | PLE table |
+|---|---|---:|---:|---|
+| `AD-IQ2_XS` (abliterated) | `Qwen4-35B-A3B-Uncensored-AD-IQ2_XS.gguf` | 22.56 GiB | 9.72 GiB | 10.73 GiB (Q4_0) |
+| `UD-IQ3_XXS` (abliterated, 2 shards) | `Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` | 26.83 GiB | 13.62 GiB | 10.73 GiB (IQ4_NL) |
+| ours `TQ4_1S` | `Qwen4-35B-A3B-TQ4_1S.gguf` | 33.00 GiB | 19.22 GiB | 11.92 GiB (TQ4_1S) |
+
+Measured on an RX 9060 XT (gfx1200, 15.93 GiB VRAM), the server, a 256-token
+request, the warm number (the second request):
+
+| deployment | placement | ctx | decode | VRAM |
+|---|---|---:|---:|---:|
+| `AD-IQ2_XS` | all in VRAM | 128k | 47.28 tok/s | 14.32 GiB |
+| `AD-IQ2_XS` + the DFlash2 draft | all in VRAM | 128k | **60.1 tok/s** | 14.08 GiB |
+| `AD-IQ2_XS` | all in VRAM | 256k | 47.40 tok/s | 15.55-15.87 GiB (the ceiling) |
+| `UD-IQ3_XXS` | 8 expert layers on the host + a 1 GiB MoE cache | 128k | 41.36 tok/s | 15.30 GiB |
+| `UD-IQ3_XXS` | 24 expert layers on the host + a 2 GiB MoE cache | 256k | 35.95 tok/s | 14.63 GiB |
+| ours `TQ4_1S` | 36 expert layers on the host + a 6 GiB MoE cache | 128k | 50.36 tok/s | 13.18 GiB |
+| ours `TQ4_1S` + the DFlash2 draft | the same | 128k | 42.48-50.36 tok/s | 13.18 GiB |
+
+What the community quants show that a self-built model does not:
+
+- **The expert footprint decides whether the RAM tier exists at all.** Below
+  about 12 GiB of experts the whole model fits in VRAM and the decode never
+  touches the disk: the `AD-IQ2_XS` runs at 47 tok/s with **0 MiB of disk
+  traffic** and no page-cache pressure. The 19.22 GiB of experts in our TQ4_1S
+  cannot, and its decode is disk-bound on a cold cache (12.1 GiB read per
+  256-token decode, 11.7 tok/s).
+- **The llama-layer MoE cache is the biggest single lever on a model that does
+  not fit**: on the `UD-IQ3_XXS`, 8 host layers plus a 1 GiB cache take the
+  decode from 23.92 to 41.36 tok/s (+73%). The fork's backend-layer cache
+  (`--moe-cache`) does not engage for these models at all - see the pitfall
+  below.
+- **A speculative draft is a win when the experts it needs are resident.** The
+  DFlash2 draft (the unsloth conversion of the RadixArk head) takes the
+  `AD-IQ2_XS` from 47.3 to 60.1 tok/s, and the `TQ4_1S` from 37.2 to 50.4
+  tok/s at 128k. On the same models with the *old* placement (all the expert
+  layers on the host and a 5 GiB cache) the same draft was a net loss: the
+  draft's extra expert traffic costs more than the steps it saves.
+- **The K cache cannot be turbo4 on qwen4exp** and the reason is the GQA
+  broadcast, not the head dim: the auto-asymmetric rule upgrades a turbo K to
+  q8_0 at a GQA ratio of 6:1 or worse (qwen4exp is 8:1, and the sparse
+  attention's indexer is MQA at 16:1). The `AD-IQ2_XS` at 256k with
+  `K=q8_0` and `V=turbo4` costs 2.58 GiB of KV, which is what puts that
+  deployment at the VRAM ceiling.
+
+The full numbers, the placement sweeps and the quality comparison are in
+`/mnt/ai/docs/benchmarks/polystrata-qwen4-quants.md`; the router presets are
+in `/mnt/ai/models/llama-router.ini` (`Qwen4-35B-A3B-IQ2_XS-*` and
+`Qwen4-35B-A3B-UD-IQ3_XXS-*`).
+
 ### Git workflow
 
 - Remotes: `origin` = TheTom/llama-cpp-turboquant (this repo); the fork remote tracks the upstream TurboQuant fork (same repo, two names); add `upstream` = ggml-org/llama.cpp when syncing
