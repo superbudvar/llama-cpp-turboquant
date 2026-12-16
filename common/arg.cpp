@@ -3299,7 +3299,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
     add_opt(common_arg(
         {"--nextn"},
-        string_format("collect data for MTP/NextN layers (default: %s)", params.load_mtp ? "true" : "false"),
+        string_format("load the MTP/NextN layers, to collect their data or to draft with them. on their own they start no drafts: the MTP draft loads them by itself (default: %s)", params.load_mtp ? "true" : "false"),
         [](common_params & params) {
             params.load_mtp = true;
         }
