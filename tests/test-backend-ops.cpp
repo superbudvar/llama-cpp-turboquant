@@ -16916,6 +16916,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // D=512 with a GQA ratio that is not a multiple of 4 uses the ncols2=2 path.
+    for (int gqa : { 2, 6, }) {
+        test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, {gqa, 1}, 512, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    }
+
     // KV-head counts that do not divide the device count
     for (int hs : { 128, 256, 512, }) {
         for (int nh : { 1, 2, 6, }) {
@@ -17023,6 +17028,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (ggml_type type_v : { GGML_TYPE_TURBO2_0, GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO4_0, GGML_TYPE_TURBO5_0, GGML_TYPE_TURBO6_0 }) {
         for (ggml_type type_k : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
             test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {1, 1}, 512, 2, true, false, 0, 0, GGML_PREC_F32, type_k, type_v));
+        }
+    }
+
+    // Prefill-shaped mixed q8_0/turbo pairs must use their native kernels.
+    // The F16 dequant pass is symmetric-type-only and cannot reinterpret turbo V as q8_0.
+    for (int hs : { 128, 256 }) {
+        for (ggml_type type_turbo : { GGML_TYPE_TURBO2_0, GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO4_0 }) {
+            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 257, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, type_turbo));
+            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 257, 32, true, false, 0, 0, GGML_PREC_F32, type_turbo, GGML_TYPE_Q8_0));
         }
     }
 
