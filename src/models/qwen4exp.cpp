@@ -1498,6 +1498,10 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
 
         const bool prefetch = model.can_prefetch.count(ple);
         if (prefetch) {
+            // the rows of the previous step have been gathered, so their pages are not
+            // needed any more: drop them, the table is read once per row and would
+            // otherwise fill the page cache and evict the experts
+            model.drop_prev_table_rows(ple, idx.data(), idx.size());
             llama_prefetch_rows(ple, idx.data(), idx.size());
         }
     }

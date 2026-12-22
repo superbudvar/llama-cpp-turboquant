@@ -59,6 +59,10 @@ struct llama_mmap {
 
     void unmap_fragment(size_t first, size_t last);
 
+    // drop the page cache pages of the given file ranges, so the memory they hold is
+    // released instead of staying in the cache - for a table that is read once per row
+    void drop(const ranges & rs);
+
     static const bool SUPPORTED;
 
 private:

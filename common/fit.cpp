@@ -162,23 +162,6 @@ std::string common_fit_params_args(
     return args;
 }
 
-std::vector<llama_model_tensor_buft_override> common_fit_candidate_overrides(
-        const llama_model_tensor_buft_override * user_overrides,
-        size_t n_user_overrides,
-        const std::vector<std::string> & fit_patterns) {
-    std::vector<llama_model_tensor_buft_override> overrides(
-        n_user_overrides + fit_patterns.size() + 1, {nullptr, nullptr});
-
-    for (size_t i = 0; i < n_user_overrides; i++) {
-        overrides[i] = user_overrides[i];
-    }
-    for (size_t i = 0; i < fit_patterns.size(); i++) {
-        overrides[n_user_overrides + i] = {fit_patterns[i].c_str(), ggml_backend_cpu_buffer_type()};
-    }
-
-    return overrides;
-}
-
 struct common_moe_cache_fit_pool {
     ggml_type type = GGML_TYPE_COUNT;
     size_t expert_size = 0;

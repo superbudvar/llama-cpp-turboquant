@@ -6,6 +6,7 @@
 
 #include "llama.h"
 #include "llama-arch.h"
+#include "llama-moe-cache.h"
 
 #include <cstdint>
 #include <map>
@@ -167,6 +168,13 @@ LLAMA_API void llama_model_get_host_expert_layers(
         std::vector<int32_t> & device_of_layer);
 
 LLAMA_API llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx);
+
+// the state of the MoE cache of a context: the counters, and the tier of every expert of the model
+// the counters are empty when the context has no MoE cache
+LLAMA_API llama_moe_cache_counters llama_get_moe_cache_counters(const struct llama_context * ctx);
+
+// the same, with the tier of every expert, which needs the page cache of the host experts
+LLAMA_API llama_moe_cache_snapshot llama_get_moe_cache_snapshot(const struct llama_context * ctx);
 
 LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
 

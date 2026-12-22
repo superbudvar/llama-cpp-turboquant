@@ -78,6 +78,11 @@ static inline ggml_tensor * llama_mul_mat_hadamard(
 // Prefetch the host pages needed to gather these rows.
 void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_t n_rows);
 
+// Whether the pages of the rows that have been read are dropped from the page cache again.
+// A table that is read once per row (the PLE) would otherwise fill the page cache and
+// evict the weights that are read over and over. Set LLAMA_DROP_READ_PAGES=0 to keep them.
+bool llama_drop_read_pages();
+
 struct time_meas {
     time_meas(int64_t & t_acc, bool disable = false);
     ~time_meas();

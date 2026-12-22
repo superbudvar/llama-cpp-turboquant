@@ -1487,6 +1487,10 @@ struct llama_model::impl {
     llama_mmaps mappings;
     std::vector<std::string> mapping_paths;
 
+    // the rows of a gathered table that were read in the previous step
+    const ggml_tensor *   prev_table_rows_t = nullptr;
+    std::vector<int32_t> prev_table_rows;
+
     // objects representing data potentially being locked in memory
     llama_mlocks mlock_bufs;
     llama_mlocks mlock_mmaps;
@@ -2651,6 +2655,56 @@ std::vector<llama_model::mapping> llama_model::get_mappings() const {
 
 bool llama_model::no_alloc() const {
     return params.no_alloc;
+}
+
+void llama_model::drop_tensor_rows(const ggml_tensor * t, const int32_t * rows, size_t n_rows) const {
+    if (!t || !t->data || !rows || n_rows == 0) {
+        return;
+    }
+
+    const size_t row_size = ggml_row_size(t->type, t->ne[0]);
+    if (row_size == 0) {
+        return;
+    }
+
+    const uint8_t * data = (const uint8_t *) t->data;
+
+    for (size_t i = 0; i < pimpl->mappings.size(); i++) {
+        const uint8_t * base = (const uint8_t *) pimpl->mappings[i]->addr();
+        if (!base || data < base || data + ggml_nbytes(t) > base + pimpl->mappings[i]->size()) {
+            continue;
+        }
+
+        llama_mmap::ranges ranges;
+        ranges.reserve(n_rows);
+        for (size_t r = 0; r < n_rows; r++) {
+            const size_t off = (size_t) (data + (size_t) rows[r] * t->nb[1] - base);
+            ranges.emplace_back(off, off + row_size);
+        }
+
+        if (getenv("LLAMA_DROP_DEBUG")) {
+            const int64_t t0 = ggml_time_ms();
+            pimpl->mappings[i]->drop(ranges);
+            LLAMA_LOG_INFO("%s: dropped %zu rows of %s (%.1f MiB) in %d ms\n", __func__, n_rows, t->name,
+                    (double) n_rows * row_size / 1048576.0, (int) (ggml_time_ms() - t0));
+        } else {
+            pimpl->mappings[i]->drop(ranges);
+        }
+        return;
+    }
+}
+
+void llama_model::drop_prev_table_rows(const ggml_tensor * t, const int32_t * rows, size_t n_rows) const {
+    if (!llama_drop_read_pages()) {
+        return;
+    }
+
+    if (pimpl->prev_table_rows_t && !pimpl->prev_table_rows.empty()) {
+        drop_tensor_rows(pimpl->prev_table_rows_t, pimpl->prev_table_rows.data(), pimpl->prev_table_rows.size());
+    }
+
+    pimpl->prev_table_rows_t = t;
+    pimpl->prev_table_rows.assign(rows, rows + n_rows);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() const {

@@ -1621,6 +1621,22 @@ std::string server_task_result_metrics::to_metrics() {
             "spec_decode_num_drafts_total",
             "Speculative: Total speculative decoding verification steps",
             (double) metrics.n_draft_verif_steps
+        }, {
+            "moe_cache_hits_total",
+            "Number of the expert lookups served by the MoE cache",
+            (double) moe.hits
+        }, {
+            "moe_cache_misses_total",
+            "Number of the expert lookups missed by the MoE cache",
+            (double) moe.misses
+        }, {
+            "moe_cache_cpu_total",
+            "Number of the expert lookups computed on the CPU",
+            (double) moe.cpu
+        }, {
+            "moe_cache_uploaded_bytes_total",
+            "Number of the expert bytes uploaded to the device by the MoE cache",
+            (double) moe.bytes
         },
     };
 
@@ -1669,6 +1685,22 @@ std::string server_task_result_metrics::to_metrics() {
         for (size_t i = 0; i < metrics.n_accepted_per_pos.size(); i++) {
             prometheus << "llamacpp:spec_decode_num_accepted_tokens_per_pos_total{position=\""
                        << i << "\"} " << metrics.n_accepted_per_pos[i] << "\n";
+        }
+    }
+
+    // labeled counters: one time series per layer with experts
+    if (!moe.layers.empty()) {
+        prometheus << "# HELP llamacpp:moe_cache_layer_hits"
+                      " Number of the expert lookups served by the MoE cache, per layer\n"
+                   << "# TYPE llamacpp:moe_cache_layer_hits counter\n";
+        for (const auto & layer : moe.layers) {
+            prometheus << "llamacpp:moe_cache_layer_hits{layer=\"" << layer.layer << "\"} " << layer.hits << "\n";
+        }
+        prometheus << "# HELP llamacpp:moe_cache_layer_misses"
+                      " Number of the expert lookups missed by the MoE cache, per layer\n"
+                   << "# TYPE llamacpp:moe_cache_layer_misses counter\n";
+        for (const auto & layer : moe.layers) {
+            prometheus << "llamacpp:moe_cache_layer_misses{layer=\"" << layer.layer << "\"} " << layer.misses << "\n";
         }
     }
 

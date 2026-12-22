@@ -39,6 +39,14 @@ void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_
     llama_prefetch(std::move(mr));
 }
 
+bool llama_drop_read_pages() {
+    static const bool drop = [] {
+        const char * env = getenv("LLAMA_DROP_READ_PAGES");
+        return env != nullptr && *env != '\0' && atoi(env) != 0;
+    }();
+    return drop;
+}
+
 time_meas::time_meas(int64_t & t_acc, bool disable) : t_start_us(disable ? -1 : ggml_time_us()), t_acc(t_acc) {}
 
 time_meas::~time_meas() {

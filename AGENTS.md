@@ -73,6 +73,7 @@ Any combination of `f32`/`f16`/`bf16`/`q8_0`/`q4_0`/`q4_1`/`iq4_nl`/`q5_0`/`q5_1
 | `LLAMA_ATTN_ROT_K_OVERRIDE` / `LLAMA_ATTN_ROT_V_OVERRIDE` | off | Optional upstream attention rotation for K / V (TurboQuant manages its own rotation); needs a quantized type and a head dim that is a multiple of 64 |
 | `LLAMA_ATTN_ROT_K_NROT`     | `64`    | Rotation tile size for the optional upstream K path (`0` = upstream's largest power-of-two divisor of the head dim). Lightning indexers always use the full indexer-head width |
 | `LLAMA_ATTN_ROT_DISABLE`    | `0`     | Disable optional K/V rotation (`1` disables). Mandatory lightning indexer rotation remains enabled |
+| `LLAMA_DROP_READ_PAGES`     | `0`     | Drop the page cache pages of a gathered table (the PLE) once they have been read, so the table does not fill the page cache and evict the weights that are read over and over |
 
 `TURBO_LAYER_ADAPTIVE` is not simply `0`. With the variable unset, Boundary V (mode 7) turns on automatically when the V cache type is `turbo2` and the model has 8 or more layers: the first two and last two V layers become `q8_0` and every other V layer becomes `turbo2`. `TURBO_LAYER_ADAPTIVE=0` opts out. Setting the variable explicitly selects the mode, and modes 5, 6 and 7 assign the V type per layer regardless of `-ctv`: mode 7 on a `-ctv turbo3` or `-ctv turbo4` run downgrades the non-edge V layers to `turbo2`. The full mode legend is in `src/llama-kv-cache.cpp` (`kv_adaptive_mode`).
 

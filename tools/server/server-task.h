@@ -3,6 +3,8 @@
 #include "common.h"
 #include "llama.h"
 
+#include "../../src/llama-moe-cache.h"
+
 #include <string>
 #include <unordered_set>
 #include <list>
@@ -26,6 +28,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_NEXT_RESPONSE,
     SERVER_TASK_TYPE_METRICS,
     SERVER_TASK_TYPE_SLOT_GET,
+    SERVER_TASK_TYPE_MOE_GET,
     SERVER_TASK_TYPE_SLOT_SAVE,
     SERVER_TASK_TYPE_SLOT_RESTORE,
     SERVER_TASK_TYPE_SLOT_ERASE,
@@ -623,6 +626,9 @@ struct server_task_result_metrics : server_task_result {
 
     server_metrics metrics;
 
+    // the counters of the MoE cache of the model
+    llama_moe_cache_counters moe;
+
     virtual json to_json() override;
 
     struct metric_item {
@@ -631,6 +637,15 @@ struct server_task_result_metrics : server_task_result {
         double value; // prometheus values are always float64
     };
     std::string to_metrics();
+};
+
+// used by /moe API
+struct server_task_result_moe : server_task_result {
+    json data = json::object();
+
+    virtual json to_json() override {
+        return data;
+    }
 };
 
 // used by /slots API

@@ -5959,6 +5959,16 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
     return ctx->memory_breakdown();
 }
 
+llama_moe_cache_counters llama_get_moe_cache_counters(const struct llama_context * ctx) {
+    const llama_moe_cache * cache = ctx ? ctx->get_moe_cache() : nullptr;
+    return cache ? cache->counters() : llama_moe_cache_counters();
+}
+
+llama_moe_cache_snapshot llama_get_moe_cache_snapshot(const struct llama_context * ctx) {
+    const llama_moe_cache * cache = ctx ? ctx->get_moe_cache() : nullptr;
+    return cache ? cache->snapshot() : llama_moe_cache_snapshot();
+}
+
 llama_context * llama_get_ctx_other(struct llama_context * ctx) {
     return ctx->get_cparams().ctx_other;
 }

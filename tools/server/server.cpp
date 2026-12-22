@@ -229,6 +229,8 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     // Save & load slots
     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
+    // the map of the experts of a MoE model
+    ctx_http.get ("/moe",                      ex_wrapper(routes.get_moe));
 
     // Google Cloud Platform (Vertex AI) compat
     ctx_http.register_gcp_compat();
@@ -591,6 +593,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.get_lora_adapters           = models_routes->proxy_get;
     routes.post_lora_adapters          = models_routes->proxy_post;
     routes.get_slots                   = models_routes->proxy_get;
+    routes.get_moe                     = models_routes->proxy_get;
     routes.post_slots                  = models_routes->proxy_post;
 
     // custom routes for router

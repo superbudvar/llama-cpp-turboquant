@@ -725,6 +725,13 @@ struct llama_mmap::impl {
             throw std::runtime_error(format("mmap failed: %s", strerror(errno)));
         }
 
+        // keep a descriptor of our own: the loader closes its file when it is done, the
+        // mapping lives on and its pages still have to be droppable
+        this->fd = dup(fd);
+        if (this->fd < 0) {
+            LLAMA_LOG_WARN("warning: dup() failed: %s\n", strerror(errno));
+        }
+
         // page-aligned madvise over [beg, end), clamped to the file
         auto advise = [&](size_t beg, size_t end, int advice, const char * name) {
             const size_t page_size = sysconf(_SC_PAGESIZE);
@@ -842,11 +849,49 @@ struct llama_mmap::impl {
         mapped_fragments = std::move(new_mapped_fragments);
     }
 
+    // drop the page cache pages of the given file ranges: the mapping keeps the data,
+    // but the cache does not hold it, so the memory goes back to the allocator
+    void drop(const llama_mmap::ranges & rs) {
+        if (fd < 0 || rs.empty()) {
+            return;
+        }
+
+        const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+
+        std::vector<std::pair<size_t, size_t>> sorted(rs);
+        std::sort(sorted.begin(), sorted.end());
+
+        std::vector<std::pair<size_t, size_t>> merged;
+        for (const auto & r : sorted) {
+            if (r.second <= r.first) {
+                continue;
+            }
+            const size_t beg = (r.first / page) * page;
+            const size_t end = std::min(((r.second + page - 1) / page) * page, size);
+            if (beg >= end) {
+                continue;
+            }
+            if (!merged.empty() && merged.back().second >= beg) {
+                merged.back().second = std::max(merged.back().second, end);
+            } else {
+                merged.emplace_back(beg, end);
+            }
+        }
+
+        for (const auto & r : merged) {
+            madvise((char *) addr + r.first, r.second - r.first, MADV_DONTNEED);
+            posix_fadvise(fd, r.first, r.second - r.first, POSIX_FADV_DONTNEED);
+        }
+    }
+
     ~impl() {
         for (const auto & frag : mapped_fragments) {
             if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
                 LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
             }
+        }
+        if (fd >= 0) {
+            close(fd);
         }
     }
 #elif defined(_WIN32)
@@ -906,6 +951,11 @@ struct llama_mmap::impl {
         GGML_UNUSED(last);
     }
 
+    // no page cache to drop on Windows: the mapped file is not in one
+    void drop(const llama_mmap::ranges & rs) {
+        GGML_UNUSED(rs);
+    }
+
     ~impl() {
         if (hMapping) {
             if (addr) {
@@ -936,7 +986,15 @@ struct llama_mmap::impl {
 
         throw std::runtime_error("mmap not supported");
     }
+
+    // no page cache to drop when the mapping is not supported
+    void drop(const llama_mmap::ranges & rs) {
+        GGML_UNUSED(rs);
+    }
 #endif
+
+    // the fd of the mapped file, kept open so the page cache pages can be dropped
+    int fd = -1;
 
     void * addr;
     size_t size;
@@ -950,6 +1008,8 @@ size_t llama_mmap::size() const { return pimpl->size; }
 void * llama_mmap::addr() const { return pimpl->addr; }
 
 void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
+
+void llama_mmap::drop(const ranges & rs) { pimpl->drop(rs); }
 
 #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
 const bool llama_mmap::SUPPORTED  = true;
