@@ -21,6 +21,18 @@
 // The macro on the following line shifts it by a factor of 2**3=8, as was needed to fix https://github.com/ggml-org/llama.cpp/issues/18606 .
 #define FATTN_KQ_MAX_OFFSET (3.0f*0.6931f)
 
+// Which kernel instances have device code. The guards in flash_attn_ext_f16 (fattn-mma-f16.cuh), flash_attn_tile
+// (fattn-tile.cuh) and flash_attn_ext_vec (fattn-vec.cuh) emit NO_DEVICE_CODE outside these, and
+// ggml_cuda_get_best_fattn_kernel predicates so supports_op never accepts a shape whose chosen kernel has no code (#251).
+static constexpr __host__ __device__ bool ggml_cuda_fattn_softcap_has_code(const int D) {
+    return D == 128 || D == 256 || D == 512;
+}
+
+// AMD WMMA flash_attn_ext_f16 instances: at least 16 columns, GQA packing (ncols2 > 1), DKQ <= 128.
+static constexpr __host__ __device__ bool ggml_cuda_fattn_amd_wmma_has_code(const int DKQ, const int ncols1, const int ncols2) {
+    return ncols1*ncols2 >= 16 && ncols2 != 1 && DKQ <= 128;
+}
+
 struct fattn_bias_indexed {
     const float   * bias;
     const int32_t * bias_idxs;
