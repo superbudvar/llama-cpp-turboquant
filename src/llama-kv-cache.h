@@ -261,6 +261,11 @@ public:
 
     // TurboQuant InnerQ: per-channel scale_inv for Q/V equalization
     ggml_tensor * get_turbo_innerq_scale_inv() const { return turbo_innerq_scale_inv; }
+    // the copy that lives on the device of layer il, so the TURBO_WHT ops of a layer-split
+    // model stay on the device of the layer
+    ggml_tensor * get_turbo_innerq_scale_inv(int32_t il) const;
+    // all the copies, one per KV device context
+    const std::vector<ggml_tensor *> & get_turbo_innerq_copies() const { return turbo_innerq_copies; }
     ggml_tensor * get_k_scale(int32_t il) const;
     ggml_tensor * get_v_scale(int32_t il) const;
 
@@ -345,6 +350,9 @@ private:
 
         ggml_tensor * k_rot = nullptr;
         ggml_tensor * v_rot = nullptr;
+
+        // TurboQuant InnerQ scale_inv on the device of this layer (see turbo_innerq_copies)
+        ggml_tensor * turbo_innerq_scale_inv = nullptr;
     };
 
     bool v_trans = true;  // the value tensor is transposed
@@ -453,6 +461,9 @@ private:
 
     // TurboQuant InnerQ: per-channel scale_inv for Q/V equalization (128 floats)
     ggml_tensor * turbo_innerq_scale_inv = nullptr;
+    // one InnerQ scale_inv per KV device context (turbo_innerq_scale_inv is copies[0]), all of
+    // them hold the same values: they are initialized together and updated together
+    std::vector<ggml_tensor *> turbo_innerq_copies;
 
     // model layer id -> KV cache layer id
     std::unordered_map<int32_t, int32_t> map_layer_ids;
@@ -555,6 +566,7 @@ public:
 
     // TurboQuant InnerQ: per-channel scale_inv for Q/V equalization
     ggml_tensor * get_turbo_innerq_scale_inv() const override;
+    ggml_tensor * get_turbo_innerq_scale_inv(int32_t il) const override;
     ggml_tensor * get_k_scale(int32_t il) const;
     ggml_tensor * get_v_scale(int32_t il) const;
 

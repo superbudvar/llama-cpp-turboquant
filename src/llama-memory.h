@@ -130,6 +130,11 @@ struct llama_memory_context_i {
     // Returns nullptr when InnerQ is not active. Override in KV cache contexts.
     virtual ggml_tensor * get_turbo_innerq_scale_inv() const { return nullptr; }
 
+    // TurboQuant InnerQ: the copy that lives on the device of layer il. The default is the
+    // shared tensor. TURBO_WHT reads the scale, and the scheduler places an op on the backend
+    // of its weight-like inputs, so a layer-split model needs a copy per device.
+    virtual ggml_tensor * get_turbo_innerq_scale_inv(int32_t il) const { GGML_UNUSED(il); return get_turbo_innerq_scale_inv(); }
+
     // Block KV streaming: this ubatch's live state for whichever of this
     // memory's sub-cache(s) have a streaming runtime attached. Empty for
     // every memory type that doesn't stream (the default), or hasn't been
