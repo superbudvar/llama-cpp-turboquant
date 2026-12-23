@@ -2162,6 +2162,10 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                     op->src[0]->type == GGML_TYPE_Q6_CR) {
                 return false;
             }
+            // the id kernels read ids[i1*nb21 + i0]: packed ids rows only
+            if (op->src[2]->nb[0] != ggml_type_size(op->src[2]->type)) {
+                return false;
+            }
             if (!ggml_metal_supports_mul_mat_src1_prec(op, dev->props.has_bfloat)) {
                 return false;
             }
