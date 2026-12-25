@@ -264,6 +264,9 @@ public:
     // the copy that lives on the device of layer il, so the TURBO_WHT ops of a layer-split
     // model stay on the device of the layer
     ggml_tensor * get_turbo_innerq_scale_inv(int32_t il) const;
+    // start to use the calibrated InnerQ scale, no-op until calibration is final and the cache is empty
+    void update_turbo_innerq();
+    bool has_layer(int32_t il) const { return map_layer_ids.count(il) > 0; }
     // all the copies, one per KV device context
     const std::vector<ggml_tensor *> & get_turbo_innerq_copies() const { return turbo_innerq_copies; }
     ggml_tensor * get_k_scale(int32_t il) const;
@@ -461,9 +464,16 @@ private:
 
     // TurboQuant InnerQ: per-channel scale_inv for Q/V equalization (128 floats)
     ggml_tensor * turbo_innerq_scale_inv = nullptr;
-    // one InnerQ scale_inv per KV device context (turbo_innerq_scale_inv is copies[0]), all of
-    // them hold the same values: they are initialized together and updated together
+    // one InnerQ scale_inv per KV device (turbo_innerq_scale_inv is copies[0]), in buffers that clear() does not touch,
+    // always identical: 1.0 until update_turbo_innerq() sets the calibrated values
     std::vector<ggml_tensor *> turbo_innerq_copies;
+    std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> turbo_innerq_ctxs_bufs;
+    bool turbo_innerq         = false; // TURBO_INNERQ is set
+    bool turbo_innerq_updated = false; // the copies hold the values of turbo_innerq_active
+    std::vector<float> turbo_innerq_active; // the scale_inv the cells are stored with, empty = 1.0
+
+    // nullptr sets 1.0
+    void set_turbo_innerq(const float * scale_inv);
 
     // model layer id -> KV cache layer id
     std::unordered_map<int32_t, int32_t> map_layer_ids;
@@ -569,6 +579,7 @@ public:
     ggml_tensor * get_turbo_innerq_scale_inv(int32_t il) const override;
     ggml_tensor * get_k_scale(int32_t il) const;
     ggml_tensor * get_v_scale(int32_t il) const;
+    bool has_layer(int32_t il) const;
 
     // store k_cur and v_cur in the cache based on the provided head location
     // note: the heads in k_cur and v_cur should be laid out contiguously in memory

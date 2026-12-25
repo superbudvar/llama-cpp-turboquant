@@ -1716,7 +1716,7 @@ void llm_graph_result::set_outputs(const llm_graph_params & params) {
     {
         const auto & embeddings_layer_inp = params.cparams.embeddings_layer_inp;
         for (size_t il = 0; il < embeddings_layer_inp.size() && !params.cparams.embeddings_layer_inp_dev; ++il) {
-            if (embeddings_layer_inp[il] != LLAMA_LAYER_INPUT_NONE) {
+            if (embeddings_layer_inp[il]) {
                 GGML_ASSERT(t_layer_inp[il] != nullptr && "layer input tensor is null");
                 ggml_set_output(t_layer_inp[il]);
             }
@@ -3456,7 +3456,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
     return cur;
 }
 
-static ggml_tensor * llama_graph_unpad_v(
+ggml_tensor * llama_graph_unpad_v(
         ggml_context * ctx0,
         ggml_tensor * cur,
         int64_t orig_v_head,
@@ -3668,7 +3668,6 @@ ggml_tensor * llm_graph_context::build_attn(
             ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
             ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
         }
-
         k = mctx_cur->get_k(ctx0, il);
         v = mctx_cur->get_v(ctx0, il);
     }
@@ -4838,7 +4837,7 @@ void llm_graph_context::build_layer_inp_dev() const {
     // row layout: [layer_0 | layer_1 | ...] in ascending layer id order
     int64_t col = 0;
     for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
-        if (cparams.embeddings_layer_inp[il] == LLAMA_LAYER_INPUT_NONE) {
+        if (!cparams.embeddings_layer_inp[il]) {
             continue;
         }
 

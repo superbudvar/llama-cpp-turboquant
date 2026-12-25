@@ -1421,6 +1421,9 @@ struct test_case {
     }
     virtual std::vector<ggml_tensor *> fusion_test_nodes() { return {}; }
     virtual bool use_weight_context() { return false; }
+    // Mark the test buffer as a compute buffer, as ggml-alloc does for graph tensors. Backends treat
+    // padded tensors in compute buffers specially (CUDA clears the row padding before MMQ).
+    virtual bool use_compute_buffer() { return false; }
 
     ggml_cgraph * gf = nullptr;
     ggml_cgraph * gb = nullptr;
@@ -1595,6 +1598,9 @@ struct test_case {
         if (buf == NULL) {
             printf("failed to allocate tensors [%s] ", ggml_backend_name(backend1));
             return test_status_t::FAIL;
+        }
+        if (use_compute_buffer()) {
+            ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_COMPUTE);
         }
 
         // build graph
@@ -7330,6 +7336,102 @@ struct test_mul_mat_id_w4a4 : public test_mul_mat_id {
     }
 };
 
+// GGML_OP_MUL_MAT_ID with two operand layouts that the CUDA MMQ path (ggml_cuda_mul_mat_q with ids)
+// asserts on: ids that are a transposed view, so ids->nb[0] != sizeof(int32_t), and an expert stack
+// that is a view in a compute buffer whose allocation is padded past the view, where MMQ would have
+// to clear padding that belongs to the parent tensor. CONTIG is the ordinary layout, as a control.
+enum test_mmid_layout { MMID_LAYOUT_CONTIG, MMID_LAYOUT_IDS_T, MMID_LAYOUT_SRC0_VIEW };
+
+struct test_mul_mat_id_layout : public test_case {
+    const ggml_type type_a;
+    const test_mmid_layout lay;
+    const int n_mats;
+    const int n_used;
+    const int64_t m;
+    const int64_t n;
+    const int64_t k;
+
+    std::string vars() override {
+        static const char * names[] = { "contig", "ids_t", "src0_view" };
+        const std::string layout = names[lay];
+        return VARS_TO_STR7(type_a, layout, n_mats, n_used, m, n, k);
+    }
+
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    // The padded view needs a compute buffer, and the control uses one too so that it differs from
+    // the view case only in being a view. Transposed ids are unaffected by it.
+    bool use_compute_buffer() override { return lay != MMID_LAYOUT_IDS_T; }
+
+    test_mul_mat_id_layout(ggml_type type_a, test_mmid_layout lay, int n_mats, int n_used, int64_t m, int64_t n, int64_t k)
+        : type_a(type_a), lay(lay), n_mats(n_mats), n_used(n_used), m(m), n(n), k(k) {
+        GGML_ASSERT(n_used <= n_mats);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * as;
+        if (lay == MMID_LAYOUT_SRC0_VIEW) {
+            // the first n_mats experts of a stack of n_mats + 1
+            ggml_tensor * as_all = ggml_new_tensor_3d(ctx, type_a, k, m, n_mats + 1);
+            ggml_set_name(as_all, "as_all");
+            as = ggml_view_3d(ctx, as_all, k, m, n_mats, as_all->nb[1], as_all->nb[2], 0);
+            ggml_set_name(as, "view_of_as");
+        } else {
+            as = ggml_new_tensor_3d(ctx, type_a, k, m, n_mats);
+            ggml_set_name(as, "as");
+        }
+
+        ggml_tensor * ids;
+        if (lay == MMID_LAYOUT_IDS_T) {
+            ggml_tensor * ids_tok = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n, n_used);
+            ggml_set_name(ids_tok, "ids_tok");
+            ids = ggml_transpose(ctx, ids_tok);
+            ggml_set_name(ids, "transpose_of_ids");
+        } else {
+            ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n);
+            ggml_set_name(ids, "ids");
+        }
+
+        // one activation row per token, broadcast across its experts
+        ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, 1, n);
+        ggml_set_name(b, "b");
+
+        ggml_tensor * out = ggml_mul_mat_id(ctx, as, b, ids);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::random_device rd;
+        std::default_random_engine rng(rd());
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) {
+                continue;
+            }
+            if (t->type != GGML_TYPE_I32) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            // distinct experts per token, stored token-major or (IDS_T) slot-major
+            std::vector<int32_t> data(n_used * n);
+            std::vector<int32_t> perm(n_mats);
+            for (int64_t tok = 0; tok < n; tok++) {
+                for (int e = 0; e < n_mats; e++) {
+                    perm[e] = e;
+                }
+                std::shuffle(perm.begin(), perm.end(), rng);
+                for (int s = 0; s < n_used; s++) {
+                    data[lay == MMID_LAYOUT_IDS_T ? s*n + tok : tok*n_used + s] = perm[s];
+                }
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+        }
+    }
+};
+
 // GGML_OP_MUL_MAT_ID + GGML_OP_ADD or GGML_OP_MUL
 struct test_mul_mat_id_fusion : public test_case {
     const ggml_type type_a;
@@ -10908,6 +11010,8 @@ struct test_flash_attn_ext_kv_rows : public test_case {
     }
 };
 
+// GGML_PREC_F32 with a F16/BF16 src0: the result 2^-12 is lost if src1 is rounded to the src0 type
+
 enum class cr_activation_pattern {
     RANDOM,
     ZERO,
@@ -11118,77 +11222,6 @@ struct test_set_rows_turbo4 : public test_case {
 };
 
 // Test SET_ROWS with TURBO6_0 destination (6-bit PolarQuant KV cache), then dequantize and compare.
-// The TurboQuant KV cache types on the vectorized flash attention path. The K
-// and V types can differ (turbo2, turbo3, turbo4 or q8_0), so the Metal
-// kernels are instantiated per K/V type pair.
-struct test_flash_attn_ext_turbo_vec : public test_flash_attn_ext {
-    const int64_t head_dim;
-    const ggml_type type_k;
-    const ggml_type type_v;
-
-    test_flash_attn_ext_turbo_vec(ggml_type type_k, ggml_type type_v, int64_t head_dim)
-        : test_flash_attn_ext(head_dim, head_dim, 1, {1, 1}, 256, 1, false, false, 0.0f, 0.0f,
-                              GGML_PREC_F32, type_k, type_v),
-          head_dim(head_dim), type_k(type_k), type_v(type_v) {
-        GGML_ASSERT(head_dim % ggml_blck_size(type_k) == 0);
-        GGML_ASSERT(head_dim % ggml_blck_size(type_v) == 0);
-    }
-
-    std::string vars() override {
-        return std::string("turbo_vec_") + ggml_type_name(type_k) + "_" + ggml_type_name(type_v) +
-               "_d" + std::to_string(head_dim) + "_kv256";
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        const float norm_f32 = 1.0f;
-        ggml_fp16_t norm_f16;
-        ggml_fp32_to_fp16_row(&norm_f32, &norm_f16, 1);
-
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            std::vector<uint8_t> data(ggml_nbytes(t), 0);
-            if (t->type == type_k || t->type == type_v) {
-                // the q8_0 side stays zeroed, the turbo blocks carry the indices
-                if (t->type != GGML_TYPE_TURBO2_0 && t->type != GGML_TYPE_TURBO3_0 && t->type != GGML_TYPE_TURBO4_0) {
-                    ggml_backend_tensor_set(t, data.data(), 0, data.size());
-                    continue;
-                }
-
-                const int64_t block_size = ggml_blck_size(t->type);
-                const size_t block_bytes = ggml_type_size(t->type);
-                const size_t row_size = ggml_row_size(t->type, head_dim);
-                GGML_ASSERT(row_size == head_dim/block_size*block_bytes);
-
-                // turbo2 and turbo3 store 2-bit indices, turbo4 stores 4-bit indices,
-                // turbo3 keeps the top bit of the index in a separate sign plane
-                size_t n_qs = 0;
-                size_t n_signs = 0;
-                switch (t->type) {
-                    case GGML_TYPE_TURBO2_0: n_qs = block_size/4; break;
-                    case GGML_TYPE_TURBO3_0: n_qs = block_size/4; n_signs = block_size/8; break;
-                    case GGML_TYPE_TURBO4_0: n_qs = block_size/2; break;
-                    default: GGML_ASSERT(false);
-                }
-
-                // the indices vary per element, so a wrong dequant is caught
-                for (int64_t row = 0; row < ggml_nrows(t); ++row) {
-                    uint8_t * row_data = data.data() + row*row_size;
-                    for (int64_t ib = 0; ib < head_dim/block_size; ++ib) {
-                        uint8_t * block = row_data + ib*block_bytes;
-                        memcpy(block, &norm_f16, sizeof(norm_f16));
-                        for (size_t j = 0; j < n_qs; ++j) {
-                            block[sizeof(norm_f16) + j] = (uint8_t) (37*j + 11*ib);
-                        }
-                        for (size_t j = 0; j < n_signs; ++j) {
-                            block[sizeof(norm_f16) + n_qs + j] = (uint8_t) (53*j + 7*ib);
-                        }
-                    }
-                }
-            }
-            ggml_backend_tensor_set(t, data.data(), 0, data.size());
-        }
-    }
-};
-
 // Same graph shape as the turbo4 case: SET_ROWS into a turbo6 tensor, then CPY back to f32.
 struct test_set_rows_turbo6 : public test_case {
     const ggml_type type_idx;
@@ -13743,13 +13776,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext_turbo4_vec(128));
     test_cases.emplace_back(new test_flash_attn_ext_turbo4_vec(256));
 
-    // the TurboQuant KV cache types on the vectorized flash attention path
-    test_cases.emplace_back(new test_flash_attn_ext_turbo_vec(GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO3_0, 128));
-    test_cases.emplace_back(new test_flash_attn_ext_turbo_vec(GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO3_0, 256));
-    test_cases.emplace_back(new test_flash_attn_ext_turbo_vec(GGML_TYPE_TURBO2_0, GGML_TYPE_TURBO2_0, 128));
-    test_cases.emplace_back(new test_flash_attn_ext_turbo_vec(GGML_TYPE_TURBO4_0, GGML_TYPE_TURBO4_0, 128));
-    test_cases.emplace_back(new test_flash_attn_ext_turbo_vec(GGML_TYPE_TURBO3_0, GGML_TYPE_Q8_0, 128));
-
 
     // unary ops
     test_cases.emplace_back(new test_unary_softplus_neg());
@@ -16214,6 +16240,24 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 4, 4, false, 16, 10, 256));
     }
 
+    // TQ MUL_MAT_ID operand layouts that the CUDA MoE MMQ path cannot take, next to the ordinary
+    // layout as a control. n = 16 is past MMVQ_MAX_BATCH_SIZE, so CUDA reaches the MMQ dispatch;
+    // k = 384 leaves the expert rows padded on CUDA, which the src0 view case needs; the control
+    // uses the same k, so it is a padded non-view that MMQ still takes.
+    // Without GGML_TQ_NATIVE=1, CUDA converts TQ4_1S to Q8_0 at upload. Its ids_t case would then
+    // reach the generic Q8_0 MMQ path, which asserts packed ids for every type, and its view would
+    // keep the TQ4_1S type over Q8_0 bytes. So TQ4_1S gets those two cases only in native mode.
+    const char * tq_native_env = getenv("GGML_TQ_NATIVE");
+    const bool tq_native = tq_native_env && tq_native_env[0] == '1';
+    for (ggml_type type_a : {GGML_TYPE_TQ3_1S, GGML_TYPE_TQ4_1S, GGML_TYPE_TQ3_4S}) {
+        test_cases.emplace_back(new test_mul_mat_id_layout(type_a, MMID_LAYOUT_CONTIG, 4, 2, 128, 16, 384));
+        if (type_a == GGML_TYPE_TQ4_1S && !tq_native) {
+            continue;
+        }
+        test_cases.emplace_back(new test_mul_mat_id_layout(type_a, MMID_LAYOUT_IDS_T,     4, 2, 128, 16, 512));
+        test_cases.emplace_back(new test_mul_mat_id_layout(type_a, MMID_LAYOUT_SRC0_VIEW, 4, 2, 128, 16, 384));
+    }
+
     for (ggml_type type_a : base_types) {
         for (ggml_type type_b : {GGML_TYPE_F32 /*, GGML_TYPE_F16 */}) {
             for (int n_mats : {4, 8}) {
@@ -16994,6 +17038,55 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // Gemma 4 global layers: head dim 512 with mixed turbo K/V pairs
+    for (auto kv_types : std::vector<std::pair<ggml_type, ggml_type>>{
+            {GGML_TYPE_TURBO5_0, GGML_TYPE_TURBO4_0}, {GGML_TYPE_TURBO6_0, GGML_TYPE_TURBO5_0},
+            {GGML_TYPE_Q8_0, GGML_TYPE_TURBO5_0}, {GGML_TYPE_TURBO5_0, GGML_TYPE_Q8_0}}) {
+        for (int kv : { 512, 1024 }) {
+            for (int nb : { 1, 3, 32 }) {
+                test_cases.emplace_back(new test_flash_attn_ext(512, 512, 4, {4, 1}, kv, nb, true, false, 0, 0,
+                                                                GGML_PREC_F32, kv_types.first, kv_types.second));
+            }
+        }
+    }
+    // Every turbo pair with a turbo5_0 / turbo6_0 side, plus q8_0/turbo5 and turbo5/q8_0, at GQA 8, 4, 2 and 1 and 1-4 tokens (every fused column config).
+    // kv 113 ends in a partial KV tile. 512 supports only GQA > 1 and kv % 256 == 0.
+    {
+        std::vector<std::pair<ggml_type, ggml_type>> kv_pairs = {
+            {GGML_TYPE_Q8_0, GGML_TYPE_TURBO5_0}, {GGML_TYPE_TURBO5_0, GGML_TYPE_Q8_0}};
+        const ggml_type turbo_types[] = {GGML_TYPE_TURBO2_0, GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO4_0,
+                                         GGML_TYPE_TURBO5_0, GGML_TYPE_TURBO6_0};
+        for (ggml_type k : turbo_types) {
+            for (ggml_type v : turbo_types) {
+                if (k == GGML_TYPE_TURBO5_0 || k == GGML_TYPE_TURBO6_0 || v == GGML_TYPE_TURBO5_0 || v == GGML_TYPE_TURBO6_0) {
+                    kv_pairs.emplace_back(k, v);
+                }
+            }
+        }
+        for (int hs : { 128, 256, 512 }) {
+            for (auto kv_types : kv_pairs) {
+                for (int kv : { 512, 1024 }) {
+                    for (int nr : { 8, 4 }) {
+                        for (int nb : { 1, 2, 3, 4 }) {
+                            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, nr == 8 ? 2 : 4, {nr, 1}, kv, nb, true, false, 0, 0,
+                                                                            GGML_PREC_F32, kv_types.first, kv_types.second));
+                        }
+                    }
+                    for (int nr : { 2, 1 }) {
+                        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {nr, 1}, kv, 4, true, false, 0, 0,
+                                                                        GGML_PREC_F32, kv_types.first, kv_types.second));
+                    }
+                }
+                for (int nb : { 1, 3 }) {
+                    test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {8, 1}, 113, nb, true, false, 0, 0,
+                                                                    GGML_PREC_F32, kv_types.first, kv_types.second));
+                }
+                test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {1, 1}, 113, 3, true, false, 0, 0,
+                                                                GGML_PREC_F32, kv_types.first, kv_types.second));
+            }
+        }
+    }
+
     // D=512 with a GQA ratio that is not a multiple of 4 uses the ncols2=2 path.
     for (int gqa : { 2, 6, }) {
         test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, {gqa, 1}, 512, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
@@ -17028,9 +17121,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                                 if (nh == 1 && hsk != 320 && hsk != 576) continue;
                                 for (int nr3 : { 1, 3, }) {
                                     if (hsk > 64 && nr3 > 1) continue; // skip broadcast for large head sizes
-                                    for (int nr2 : { 1, 2, 3, 4, 8, 12, 16, 20, 32 }) {
+                                    for (int nr2 : { 1, 2, 3, 4, 6, 8, 9, 12, 16, 20, 32 }) {
                                         if ((nr2 == 2 || nr2 == 3) && hsk != 576) continue; // MLA with a GQA ratio below 4
+                                        if (nr2 ==  6 && hsk != 128) continue; // non-power-of-2 GQA ratio
                                         if (nr2 ==  8 && hsk != 192) continue;
+                                        if (nr2 ==  9 && hsk != 128) continue; // non-power-of-2 GQA ratio
                                         if (nr2 == 12 && hsk != 128) continue;
                                         if (nr2 == 16 && hsk != 192) continue;
                                         if (nr2 == 20 && (nh != 1 || hsk != 576)) continue;
@@ -17046,7 +17141,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                                                         if (is_turbo_kv && hsk < 128) continue;
                                                         // turbo MMA/VEC kernels are also instantiated at hsk=256 (fattn-mma-turbo.cuh
                                                         // DECL_FATTN_MMA_TURBO_ALL(256,256,...)); exercise the swizzled-write path there too.
-                                                        if (type_KV != GGML_TYPE_F16 && hsk != 64 && hsk != 72 && hsk != 128 && !(is_turbo_kv && hsk == 256)) continue;
+                                                        if (type_KV != GGML_TYPE_F16 && hsk != 64 && hsk != 72 && hsk != 128 && !(is_turbo_kv && (hsk == 256 || hsk == 512))) continue;
                                                         // DeepSeek MLA: the V cache is a sub-view of the K cache
                                                         const bool v_is_view_of_k = hsk == 576;
                                                         test_cases.emplace_back(new test_flash_attn_ext(
@@ -17077,6 +17172,34 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext(65, 67, 4, {1, 1}, 17, 75, false, false, 0, 1.0f, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 0, 3));
     test_cases.emplace_back(new test_flash_attn_ext(65, 67, 4, {1, 1}, 113, 75, false, false, 0, 1.0f, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 0, 3));
 
+    // #251: shapes the CUDA/HIP selector must not send to a kernel with no code. A logit softcap has kernel instances only
+    // at D = 128/256/512, so D=64 + softcap must be declined by supports_op at every batch size (MMA/WMMA at 9 queries,
+    // TILE at 8 and at decode with GQA, VEC at decode without). Controls: D=128 at 8/9 queries with GQA 9:1 (TILE/WMMA
+    // switch) and D=64 without softcap stay supported.
+    for (int64_t nh : {1, 4}) {
+        for (ggml_prec prec : {GGML_PREC_F32, GGML_PREC_UNDEFINED}) {
+            test_cases.emplace_back(new test_flash_attn_ext(128, 128, nh, {9, 1}, 512, 8, true, false, 0.0f,  0.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext(128, 128, nh, {9, 1}, 512, 9, true, false, 0.0f,  0.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext( 64,  64, nh, {9, 1}, 512, 9, true, false, 0.0f, 10.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext( 64,  64, nh, {9, 1}, 512, 8, true, false, 0.0f, 10.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext( 64,  64, nh, {9, 1}, 512, 9, true, false, 0.0f,  0.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext( 64,  64, nh, {9, 1}, 512, 1, true, false, 0.0f, 10.0f, prec));
+            test_cases.emplace_back(new test_flash_attn_ext( 64,  64, nh, {1, 1}, 512, 1, true, false, 0.0f, 10.0f, prec));
+        }
+    }
+    // #251: the AMD WMMA instance limits (ncols1*ncols2 >= 16, ncols2 > 1, DKQ <= 128) at the GQA ratios that give
+    // ncols2 = 2/4/8, across the 8/9 and 16/17-query edges of the TILE/WMMA switch
+    for (int hs : {64, 128}) {
+        for (int nr2 : {2, 3, 5, 9}) {
+            for (int nb : {8, 9, 16, 17}) {
+                if (nr2 == 9 && (nb == 9 || (hs == 128 && nb == 8))) {
+                    continue; // already in the #251 block above
+                }
+                test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 4, {nr2, 1}, 512, nb, true, false, 0.0f, 0.0f, GGML_PREC_F32));
+            }
+        }
+    }
+
     // mixed turbo6_0 / turbo5_0 KV pairs, including the pairs that take the fused GQA-packed MMA path
     for (int kv : { 512, 1024, }) {
         for (int nb : { 1, 2, 4, }) {
@@ -17089,7 +17212,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_TURBO6_0, GGML_TYPE_TURBO5_0));
         }
     }
-    // turbo6_0 / turbo5_0 against the unfused partners, which always take the VEC path
+    // turbo6_0 / turbo5_0 against non-turbo partners (no fused instances), and turbo pairs at GQA 1
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {1, 1}, 512, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_TURBO6_0, GGML_TYPE_Q8_0));
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {1, 1}, 512, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_TURBO6_0));
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {1, 1}, 512, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_TURBO5_0, GGML_TYPE_F16));
@@ -18404,6 +18527,28 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_flash_attn_ext(128, 128, 8, {4, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
         test_cases.emplace_back(new test_flash_attn_ext( 64,  64, 8, {8, 1}, kv, 1, true, true, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
         test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+    }
+
+    // turbo KV decode at depth, every pair with a turbo5_0 / turbo6_0 side (compare with GGML_TURBO_MMA_FUSED=0):
+    // head dim 512 as the Gemma 4 global layers (2 KV heads, GQA 8), 256 as its sliding layers (8 KV heads, GQA 2),
+    // 128 with 8 KV heads and GQA 4; 1 token and a 4-token draft batch
+    {
+        const ggml_type turbo_types[] = {GGML_TYPE_TURBO2_0, GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO4_0,
+                                         GGML_TYPE_TURBO5_0, GGML_TYPE_TURBO6_0};
+        for (int hs : { 128, 256, 512 }) {
+            const int nh = hs == 512 ? 2 : 8;
+            const int nr = hs == 512 ? 8 : hs == 256 ? 2 : 4;
+            for (ggml_type k : turbo_types) {
+                for (ggml_type v : turbo_types) {
+                    if (k != GGML_TYPE_TURBO5_0 && k != GGML_TYPE_TURBO6_0 && v != GGML_TYPE_TURBO5_0 && v != GGML_TYPE_TURBO6_0) {
+                        continue;
+                    }
+                    for (int nb : { 1, 4 }) {
+                        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, nh, {nr, 1}, 32768, nb, true, false, 0, 0, GGML_PREC_F32, k, v));
+                    }
+                }
+            }
+        }
     }
 
     for (int col : {8192, 16384, 32768, 65536, 131072, 262144, 524288}) {

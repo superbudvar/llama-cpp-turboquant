@@ -26,7 +26,6 @@
 #include "base64.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cinttypes>
 #include <deque>
@@ -47,11 +46,6 @@
 #endif
 
 constexpr int HTTP_POLLING_SECONDS = 1;
-
-static double server_hit_rate(uint64_t hits, uint64_t misses) {
-    const uint64_t n = hits + misses;
-    return n > 0 ? (double) hits/n : 0.0;
-}
 
 static common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
@@ -3011,176 +3005,10 @@ private:
         return n_read;
     }
 
-    // the state of the MoE cache and of the experts of the model
-    json get_moe_data() const {
-        // the wall clock, ggml_time_us() is the monotonic clock
-        const double t = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-        json res = {
-            { "model_alias",    model_name },
-            { "n_layer",        0 },
-            { "n_expert",       0 },
-            { "n_layer_cached", 0 },
-            { "total_pairs",    0 },
-            { "cells",          0 },
-            { "tier",           json::array() },
-            { "lookups",        json::array() },
-            { "tier_pairs",      json::array() },
-            { "lookups_by_tier", json::array() },
-            { "n_slots",        0 },
-            { "cache_size_mib", 0 },
-            { "layers",         json::array() },
-            { "totals",         json::object() },
-            { "memory",         json::array() },
-            { "t",              t },
-        };
-        if (ctx_tgt == nullptr) {
-            return res;
-        }
-
-        const llama_moe_cache_snapshot snap = llama_get_moe_cache_snapshot(ctx_tgt);
-        const llama_moe_cache_cells  cells = llama_moe_cache_aggregate_cells(snap);
-
-        res["n_layer"]        = snap.n_layer;
-        res["n_expert"]       = snap.n_expert;
-        res["n_layer_cached"] = snap.n_layer_cached;
-        res["total_pairs"]    = snap.experts.size();
-        res["cells"]          = cells.n_cells;
-        res["n_slots"]        = snap.n_slots;
-        res["cache_size_mib"] = snap.cache_size/1024/1024;
-
-        json tier = json::array();
-        for (uint8_t t : cells.tier) {
-            tier.push_back((int) t);
-        }
-        res["tier"] = tier;
-
-        json lookups = json::array();
-        for (uint64_t l : cells.lookups) {
-            lookups.push_back(l);
-        }
-        res["lookups"] = lookups;
-
-        // the number of pairs in each tier, and the number of lookups each tier served
-        uint64_t pairs_by_tier[4] = {0, 0, 0, 0};
-        for (const auto & e : snap.experts) {
-            pairs_by_tier[e.tier]++;
-        }
-        const auto lookups_by_tier = llama_moe_cache_lookups_by_tier(snap);
-        res["tier_pairs"]      = json::array({pairs_by_tier[0], pairs_by_tier[1], pairs_by_tier[2], pairs_by_tier[3]});
-        res["lookups_by_tier"] = json::array({lookups_by_tier[0], lookups_by_tier[1], lookups_by_tier[2], lookups_by_tier[3]});
-
-        json layers = json::array();
-        for (const auto & ls : snap.counters.layers) {
-            layers.push_back({
-                { "layer",    ls.layer },
-                { "hits",     ls.hits },
-                { "misses",   ls.misses },
-                { "cpu",      ls.cpu },
-                { "bytes",    ls.bytes },
-                { "hit_rate", server_hit_rate(ls.hits, ls.misses) },
-            });
-        }
-        res["layers"] = layers;
-
-        res["totals"] = {
-            { "hits",     snap.counters.hits },
-            { "misses",   snap.counters.misses },
-            { "cpu",      snap.counters.cpu },
-            { "bytes",    snap.counters.bytes },
-            { "hit_rate", server_hit_rate(snap.counters.hits, snap.counters.misses) },
-        };
-
-        json memory = json::array();
-        for (const auto & row : common_memory_breakdown_rows(ctx_tgt)) {
-            memory.push_back({
-                { "kind",        row.kind == common_memory_breakdown_row::DEVICE ? "DEVICE" :
-                                 row.kind == common_memory_breakdown_row::HOST   ? "HOST" : "BUFFER_TYPE" },
-                { "name",        row.name },
-                { "description", row.description },
-                { "total",       row.total },
-                { "free",        row.free },
-                { "model",       row.model },
-                { "context",     row.context },
-                { "compute",     row.compute },
-            });
-        }
-        res["memory"] = memory;
-
-        // the experts themselves: how often each one is looked up, where its weights are and
-        // whether its pages are in the page cache. The hot ones are what a preload would cover.
-        {
-            const int32_t n_expert = snap.n_expert;
-            const int32_t n_layer  = snap.n_layer;
-
-            // the pairs in model order, the layer of a pair is the layer of its group
-            std::vector<int32_t> layer_of_pair;
-            layer_of_pair.reserve(snap.experts.size());
-            for (const auto & ls : snap.counters.layers) {
-                for (int32_t e = 0; e < n_expert; ++e) {
-                    layer_of_pair.push_back(ls.layer);
-                }
-            }
-
-            // the hot experts, the ones with the most lookups
-            std::vector<std::pair<size_t, uint64_t>> by_lookups;
-            by_lookups.reserve(snap.experts.size());
-            uint64_t total_lookups = 0;
-            for (size_t p = 0; p < snap.experts.size(); ++p) {
-                by_lookups.emplace_back(p, snap.experts[p].lookups);
-                total_lookups += snap.experts[p].lookups;
-            }
-            std::sort(by_lookups.begin(), by_lookups.end(),
-                      [](const auto & a, const auto & b) { return a.second > b.second; });
-
-            const size_t n_hot = std::min<size_t>(by_lookups.size(), 64);
-            json hot = json::array();
-            for (size_t i = 0; i < n_hot; ++i) {
-                const size_t p = by_lookups[i].first;
-                const auto & e = snap.experts[p];
-                hot.push_back({
-                    { "layer",   p < layer_of_pair.size() ? layer_of_pair[p] : -1 },
-                    { "expert",  (int32_t) (p % (n_expert ? n_expert : 1)) },
-                    { "lookups", e.lookups },
-                    { "cached",  e.lookups_cached },
-                    { "tier",    (int) e.tier },
-                    { "resident", (int) e.resident },
-                });
-            }
-            res["hot_experts"] = hot;
-            res["expert_pairs"] = (int64_t) snap.experts.size();
-
-            // how many of the hottest experts cover half and nine tenths of the lookups
-            const uint64_t expert_bytes = snap.expert_bytes;
-            json cover = json::array();
-            for (uint64_t frac : { 50ULL, 80ULL, 90ULL, 99ULL }) {
-                uint64_t want = total_lookups * frac / 100;
-                uint64_t sum = 0;
-                size_t n = 0;
-                for (const auto & it : by_lookups) {
-                    sum += it.second;
-                    n++;
-                    if (sum >= want) {
-                        break;
-                    }
-                }
-                cover.push_back({
-                    { "percent", (int64_t) frac },
-                    { "experts", (int64_t) n },
-                    { "mib",     (int64_t) (n * expert_bytes / 1048576) },
-                });
-            }
-            res["hot_cover"] = cover;
-            res["expert_bytes"] = (int64_t) expert_bytes;
-            res["total_lookups"] = (int64_t) total_lookups;
-        }
-
-        return res;
-    }
-
     // returns false to decline the task, it is offered again after the decode is done
     bool process_single_task(server_task && task, bool is_yielding) {
         // while yielding, an encode / decode is running and only reading the server state is safe
-        if (is_yielding && task.type != SERVER_TASK_TYPE_METRICS && task.type != SERVER_TASK_TYPE_SLOT_GET && task.type != SERVER_TASK_TYPE_MOE_GET) {
+        if (is_yielding && task.type != SERVER_TASK_TYPE_METRICS && task.type != SERVER_TASK_TYPE_SLOT_GET) {
             SRV_DBG("decoding, decline task, id_task = %d\n", task.id);
             return false;
         }
@@ -3358,18 +3186,10 @@ private:
                     res->n_processing_slots  = n_processing_slots;
                     res->n_tasks_deferred    = queue_tasks.queue_tasks_deferred_size();
                     res->metrics             = metrics;
-                    res->moe                 = llama_get_moe_cache_counters(ctx_tgt);
 
                     if (task.metrics_reset_bucket) {
                         metrics.reset_bucket();
                     }
-                    queue_results.send(std::move(res));
-                } break;
-            case SERVER_TASK_TYPE_MOE_GET:
-                {
-                    auto res = std::make_unique<server_task_result_moe>();
-                    res->id   = task.id;
-                    res->data = get_moe_data();
                     queue_results.send(std::move(res));
                 } break;
             case SERVER_TASK_TYPE_SLOT_GET:
@@ -6064,36 +5884,6 @@ void server_routes::init_routes() {
                 return res;
             }
         }
-
-        res->ok(res_task->to_json());
-        return res;
-    };
-
-    this->get_moe = [this](const server_http_req & req) {
-        auto res = create_response();
-
-        // request the state of the MoE cache using task queue
-        {
-            server_task task(SERVER_TASK_TYPE_MOE_GET);
-            task.id = res->rd.get_new_id();
-            res->rd.post_task(std::move(task), true); // high-priority task
-        }
-
-        // get the result
-        auto result = res->rd.next(req.should_stop);
-        if (!result) {
-            // connection was closed
-            GGML_ASSERT(req.should_stop());
-            return res;
-        }
-
-        if (result->is_error()) {
-            res->error(result->to_json());
-            return res;
-        }
-
-        auto * res_task = dynamic_cast<server_task_result_moe*>(result.get());
-        GGML_ASSERT(res_task != nullptr);
 
         res->ok(res_task->to_json());
         return res;
