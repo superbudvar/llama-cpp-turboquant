@@ -273,7 +273,8 @@ extern "C" {
         GGML_TYPE_TURBO5_0 = 52, // TurboQuant 5-bit KV cache: WHT + 5-bit PolarQuant (runtime-only KV type)
         GGML_TYPE_TQ3_4S  = 53, // TQ3_1S indices, 6-bit half-block scales under one fp16 scale, block_size=128
         GGML_TYPE_TURBO6_0 = 54, // TurboQuant 6-bit KV cache: WHT + 6-bit PolarQuant (runtime-only KV type)
-        GGML_TYPE_COUNT   = 55,
+        GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
+        GGML_TYPE_COUNT   = 144,
     };
 
     // [TAG_GGML_PREC]
@@ -333,6 +334,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q5_CR   = 30, // except 1d tensors
         GGML_FTYPE_MOSTLY_Q6_CR   = 31, // except 1d tensors
         GGML_FTYPE_MOSTLY_F8_E4M3 = 32, // except 1d tensors
+        GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
     };
 
     // available tensor operations:
