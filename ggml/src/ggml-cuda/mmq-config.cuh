@@ -4,7 +4,6 @@
 #include "common-context.cuh"
 #include "mm.cuh"
 #include "mmid.cuh"
-#include "quantize-types.cuh"
 
 #define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
 #define MMQ_ITER_K             256
