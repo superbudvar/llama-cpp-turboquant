@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.cuh"
+#include "dequantize.cuh"
 
 #include <cstdint>
 
@@ -117,6 +118,8 @@ static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
 
 #define VDR_TQ2_0_Q8_1_MMVQ 1
 #define VDR_TQ2_0_Q8_1_MMQ  8
+
+#define VDR_PTQ1_0_Q8_1_MMVQ 1
 
 #define VDR_Q4_0_Q8_1_MMVQ 2
 #define VDR_Q4_0_Q8_1_MMQ  4
@@ -967,6 +970,26 @@ static __device__ __forceinline__ float vec_dot_tq2_0_q8_1(
     }
 
     return (float) bq->d * sumf;
+}
+
+// PTQ1_0 has 128 ternary weights and one scale per block.
+// Each of the 4 threads of a block takes 32 consecutive weights and the matching q8_1 block.
+static __device__ __forceinline__ float vec_dot_ptq1_0_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_ptq1_0 * bq = (const block_ptq1_0 *) vbq + kbx;
+    const int8_t * y = bq8_1[iqs].qs;
+
+    int sumi = 0;
+
+    for (int j = 0; j < 32; ++j) {
+        // the symbol is the value -1, 0 or 1
+        sumi += ptq1_0_symbol(bq, iqs*32 + j) * (int) y[j];
+    }
+
+    const float2 ds8f = __half22float2(bq8_1[iqs].ds);
+
+    return (float) bq->d * (sumi * ds8f.x);
 }
 
 static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
